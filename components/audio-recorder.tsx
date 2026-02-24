@@ -173,94 +173,55 @@ export function AudioRecorder({ onSave, onCancel }: AudioRecorderProps) {
     }
 
     setIsSubmitting(true)
-console.log("Starting to save diary entry...")
 
-  try {
-    // ✅ 1. Get the user first
-    console.log("Fetching user from Supabase...")
-    const {
-      data: { user },
-      error: userError,
-    } = await supabase.auth.getUser()
+    try {
+      // Encrypt the audio
+      const { encryptedData, encryptionKey } = await encryptAudio(audioBlob)
 
-    if (userError || !user) {
-      console.error("User fetch error:", userError)
-      throw new Error("User not authenticated")
-    }
+      // Upload encrypted audio to Supabase Storage
+      const fileName = `${Date.now()}-encrypted.webm`
+      const { data: uploadData, error: uploadError } = await supabase.storage
+        .from("audio-diaries")
+        .upload(fileName, encryptedData, {
+          contentType: "application/octet-stream",
+        })
 
-    console.log("Authenticated user:", user.id)
+      if (uploadError) throw uploadError
 
-    // ✅ 2. Encrypt the audio
-    console.log("Encrypting audio...")
-    const { encryptedData, encryptionKey } = await encryptAudio(audioBlob)
-    console.log("Encryption complete. Encryption key:", encryptionKey)
+      // Get the URL for the uploaded file
+      const { data: urlData } = await supabase.storage.from("audio-diaries").createSignedUrl(fileName, 31536000) // URL valid for 1 year
 
-    // ✅ 3. Upload encrypted audio to Supabase Storage
-    const fileName = `${Date.now()}-encrypted.webm`
-    console.log(`Uploading file to Supabase: ${fileName}`)
-    const { data: uploadData, error: uploadError } = await supabase.storage
-      .from("audio-diaries")
-      .upload(fileName, encryptedData, {
-        contentType: "application/octet-stream",
+      if (!urlData?.signedUrl) throw new Error("Failed to get signed URL")
+
+      // Save entry metadata to database
+      const { error: insertError } = await supabase.from("diary_entries").insert({
+        title,
+        description,
+        mood,
+        audio_url: urlData.signedUrl,
+        encryption_key: encryptionKey,
+        unlock_date: unlockDate.toISOString(),
+        duration: recordingTime,
       })
 
-    if (uploadError) {
-      console.error("Upload error:", uploadError)
-      throw uploadError
+      if (insertError) throw insertError
+
+      toast({
+        title: "Entry Saved",
+        description: `Your audio diary will be unlocked on ${format(unlockDate, "PPP")}.`,
+      })
+
+      onSave()
+    } catch (error) {
+      console.error("Error saving entry:", error)
+      toast({
+        title: "Save Failed",
+        description: "There was a problem saving your entry. Please try again.",
+        variant: "destructive",
+      })
+    } finally {
+      setIsSubmitting(false)
     }
-
-    console.log("Upload successful:", uploadData)
-
-    // ✅ 4. Get the signed URL for playback access
-    console.log("Creating signed URL...")
-    const { data: urlData } = await supabase.storage
-      .from("audio-diaries")
-      .createSignedUrl(fileName, 31536000)
-
-    if (!urlData?.signedUrl) {
-      console.error("Failed to create signed URL")
-      throw new Error("Failed to get signed URL")
-    }
-
-    console.log("Signed URL created:", urlData.signedUrl)
-
-    // ✅ 5. Save entry metadata to database
-    console.log("Inserting entry into database...")
-    const { error: insertError } = await supabase.from("diary_entries").insert({
-      user_id: user.id,
-      title,
-      description,
-      mood,
-      audio_url: urlData.signedUrl,
-      encryption_key: encryptionKey,
-      unlock_date: unlockDate.toISOString(),
-      duration: recordingTime,
-    })
-
-    if (insertError) {
-      console.error("Database insert error:", insertError)
-      throw insertError
-    }
-
-    console.log("Diary entry saved successfully!")
-
-    toast({
-      title: "Entry Saved",
-      description: `Your audio diary will be unlocked on ${format(unlockDate, "PPP")}.`,
-    })
-
-    onSave()
-  } catch (error) {
-    console.error("Error saving entry:", error)
-    toast({
-      title: "Save Failed",
-      description: "There was a problem saving your entry. Please try again.",
-      variant: "destructive",
-    })
-  } finally {
-    console.log("Resetting submit state.")
-    setIsSubmitting(false)
-  }
   }
 
   return (
